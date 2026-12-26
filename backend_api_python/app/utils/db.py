@@ -502,6 +502,34 @@ def _apply_init_sql(logger, *, strict: bool = False):
                 conn, logger, name="asset-overview-20261213",
                 path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261213_asset_overview.sql",
             )
+            _apply_migration_component(
+                conn, logger, name="run-sharing-20261221",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261221_run_sharing.sql",
+            )
+            _apply_migration_component(
+                conn, logger, name="ai-investment-20261222",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261222_ai_investment.sql",
+            )
+            _apply_migration_component(
+                conn, logger, name="run-share-links-20261223",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261223_run_share_links.sql",
+            )
+            _apply_migration_component(
+                conn, logger, name="external-position-adjustments-20261223",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261223_external_position_adjustments.sql",
+            )
+            _apply_migration_component(
+                conn, logger, name="run-public-blocks-20261225",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261225_run_public_blocks.sql",
+            )
+            _apply_migration_component(
+                conn, logger, name="market-holidays-20261225",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261225_market_holidays.sql",
+            )
+            _apply_migration_component(
+                conn, logger, name="storage-maintenance-20261226",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261226_storage_maintenance.sql",
+            )
         logger.info("Database bootstrap components are current")
         _migration_progress("all components complete")
     except Exception as exc:

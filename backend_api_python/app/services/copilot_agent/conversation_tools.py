@@ -4,7 +4,7 @@ import logging
 
 from app.services.backtest_review import BacktestReviewService, evidence
 from app.services import backtest_research
-from app.services.script_source import get_script_source_service
+from app.services.script_source import AI_INVESTMENT_TEMPLATE, get_script_source_service
 from app.services.strategy_review_evidence import source_context
 from app.utils import agent_jobs
 from app.utils.db import get_db_connection
@@ -69,6 +69,22 @@ def json_native(value):
     return json.loads(json.dumps(value, ensure_ascii=False, default=str))
 
 
+def _source_parameters(source):
+    rows = (source.get('param_schema') or {}).get('params')
+    params = {}
+    if isinstance(rows, list):
+        for row in rows:
+            if not isinstance(row, dict) or 'default' not in row:
+                continue
+            name = row.get('name')
+            if isinstance(name, str) and name.strip():
+                params[name] = row['default']
+    explicit = (source.get('metadata') or {}).get('params')
+    if isinstance(explicit, dict):
+        params.update(explicit)
+    return params
+
+
 class ConversationTools:
     def execute(self, state, call):
         name, args, uid = call['tool'], call['arguments'], state['user_id']
@@ -93,6 +109,9 @@ class ConversationTools:
             where, params = ['user_id=?'], [uid]
             if name == 'backtest.list':
                 where.append("status='success'")
+            else:
+                where.append('template_key IS DISTINCT FROM ?')
+                params.append(AI_INVESTMENT_TEMPLATE)
             if args.get('query'):
                 where.append(f'POSITION(lower(?) IN lower({label})) > 0')
                 params.append(args['query'])
@@ -112,7 +131,7 @@ class ConversationTools:
             if not source:
                 raise ValueError('source_unavailable')
             return {'id': source['id'], 'name': source['name'], 'scope': 'current_source',
-                    'source': source_context(source.get('code') or '', (source.get('metadata') or {}).get('params', {}))}
+                    'source': source_context(source.get('code') or '', _source_parameters(source))}
         service = BacktestReviewService()
         if name == 'backtest.read':
             from app.services.copilot_agent.context import backtest_context

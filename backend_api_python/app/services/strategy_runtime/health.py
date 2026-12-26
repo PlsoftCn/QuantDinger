@@ -87,10 +87,14 @@ def load_runtime_health(
     _load_latest_fills(snapshots, placeholders, ids)
     _load_position_ownership(snapshots)
 
+    _load_trade_gates(snapshots)
     now = int(time.time())
     for strategy_id, snapshot in snapshots.items():
         snapshot["_desired_runtime_epoch"] = runtime_epochs.get(strategy_id, 0)
         snapshot["_runtime_requested_at"] = runtime_requested_ats.get(strategy_id)
+        if (not snapshot.get("open_positions") or statuses.get(strategy_id) != "running"
+                or snapshot.get("runtime_epoch") != snapshot["_desired_runtime_epoch"]):
+            snapshot["unresolved_protection_count"] = 0
         snapshot["health"] = _health_state(
             snapshot,
             strategy_status=statuses.get(strategy_id, ""),
@@ -98,6 +102,16 @@ def load_runtime_health(
         )
         reasons = []
         if snapshot["health"] != "inactive":
+            if snapshot.get("startup_reason"):
+                reasons.append(snapshot["startup_reason"])
+            if snapshot.get("unresolved_protection_count"):
+                reasons.append("strategyV2.noRuntimeProtection")
+            if snapshot.get("trade_block"):
+                reasons.append(snapshot["trade_block"])
+            if snapshot.get("delayed_orders"):
+                reasons.append("delayed_orders")
+            if reasons and snapshot["health"] == "healthy":
+                snapshot["health"] = "degraded"
             if int(snapshot.get("failed_orders") or 0) > 0:
                 reasons.append("recent_order_failure")
             if bool(snapshot.get("position_drift_blocked")) or int(snapshot.get("position_drift_count") or 0) > 0:
@@ -130,6 +144,7 @@ def record_runtime_heartbeat(
     price_age_ms: int = 0,
     trigger_mode: str = "",
     fill_transport: str = "",
+    unresolved_protection_count: int = 0,
 ) -> None:
     if int(strategy_id or 0) <= 0:
         return
@@ -144,6 +159,7 @@ def record_runtime_heartbeat(
         str(price_source or ""),
         str(trigger_mode or ""),
         str(fill_transport or ""),
+        int(unresolved_protection_count),
     )
     with _heartbeat_lock:
         previous_at, previous_signature = _heartbeat_writes.get(
@@ -177,6 +193,7 @@ def record_runtime_heartbeat(
         "price_age_ms": max(0, int(price_age_ms or 0)),
         "trigger_mode": str(trigger_mode or ""),
         "fill_transport": str(fill_transport or ""),
+        "unresolved_protection_count": int(unresolved_protection_count),
     })
     if saved is False:
         with _heartbeat_lock:
@@ -291,14 +308,23 @@ def _load_latest_runs(snapshots, placeholders, ids):
 
 def _load_runtime_leases(snapshots, placeholders, ids):
     from app.services.strategy_command_repository import READY_RUNTIME_EXISTS_SQL
+    from app.services.strategy_runtime.bindings import MISSING_ACCOUNT
 
     rows = _query(
         f"""
-        SELECT active.strategy_id, active.owner_id, active.lease_expires_at,
-               {READY_RUNTIME_EXISTS_SQL} AS runtime_ready
-        FROM qd_strategy_runtime_leases active
-        JOIN qd_strategies_trading strategy ON strategy.id = active.strategy_id
-        WHERE active.strategy_id IN ({placeholders}) AND active.lease_expires_at >= NOW()
+        SELECT strategy.id AS strategy_id, active.owner_id, active.lease_expires_at,
+               {READY_RUNTIME_EXISTS_SQL} AS runtime_ready,
+               CASE WHEN strategy.status <> 'running' THEN NULL
+                    WHEN {MISSING_ACCOUNT} THEN 'strategyV2.credentialRequired'
+                    ELSE wait.state_json->>'reason' END AS startup_reason,
+               wait.state_json->>'retry_at' AS startup_retry_at
+        FROM qd_strategies_trading strategy
+        LEFT JOIN qd_strategy_runtime_leases active ON strategy.id = active.strategy_id
+          AND active.lease_expires_at >= NOW()
+        LEFT JOIN strategy_runtime_state wait ON wait.strategy_id = strategy.id AND wait.strategy_run_id = 0
+          AND wait.state_key = 'startup_cooldown' AND wait.state_json->>'epoch' = strategy.desired_runtime_epoch::text
+          AND (wait.state_json->>'retry_at')::numeric > EXTRACT(EPOCH FROM NOW())
+        WHERE strategy.id IN ({placeholders})
         """,
         tuple(ids),
     )
@@ -307,7 +333,9 @@ def _load_runtime_leases(snapshots, placeholders, ids):
         if strategy_id not in snapshots:
             continue
         snapshots[strategy_id].update({
-            "runtime_lease_active": True,
+            "runtime_lease_active": bool(row.get("owner_id")),
+            "startup_reason": "" if row.get("runtime_ready") else str(row.get("startup_reason") or ""),
+            "startup_retry_at": float(row.get("startup_retry_at") or 0),
             "runtime_ready": bool(row.get("runtime_ready")),
             "runtime_owner_id": str(row.get("owner_id") or ""),
             "runtime_lease_expires_at": row.get("lease_expires_at"),
@@ -381,6 +409,7 @@ def _load_health_state(snapshots, placeholders, ids):
         snapshots[strategy_id].update({
             "last_heartbeat_at": int(state.get("last_heartbeat_at") or 0),
             "last_price": float(state.get("last_price") or 0.0),
+            "unresolved_protection_count": int(state.get("unresolved_protection_count") or 0),
             "last_error": str(state.get("last_error") or ""),
             "runtime_reported_status": str(state.get("status") or ""),
             "pending_signals": int(state.get("pending_signal_count") or 0),
@@ -424,14 +453,39 @@ def _load_latest_events(snapshots, placeholders, ids):
         })
 
 
+def _load_trade_gates(snapshots):
+    from app.services.openapi_brokers.forthright_authorization import authorization_block_reason
+
+    checked = {}
+    for snapshot in snapshots.values():
+        ctx = snapshot.get("_ownership_context") or {}
+        if snapshot.get("_execution_mode") != "live" or ctx.get("exchange_id") != "forthright":
+            continue
+        key = ctx["user_id"], ctx["credential_id"]
+        if not all(key):
+            continue
+        if key not in checked:
+            try:
+                checked[key] = authorization_block_reason(user_id=key[0], credential_id=key[1])
+            except Exception:
+                checked[key] = "brokerAccounts.accountUnavailable"
+        if checked[key]:
+            snapshot["trade_block"] = checked[key]
+
+
 def _load_pending_orders(snapshots, placeholders, ids):
     rows = _query(
         f"""
         SELECT strategy_id, strategy_run_id,
                SUM(CASE
-                       WHEN status IN ('pending', 'processing', 'sent', 'syncing')
+                       WHEN status IN ('pending', 'processing', 'sent', 'syncing', 'unknown', 'reconciling',
+                                       'submitted', 'partial', 'partially_filled')
                        THEN 1 ELSE 0
                    END) AS pending_orders,
+               COUNT(*) FILTER (WHERE exchange_id='forthright' AND execution_mode='live'
+                    AND order_type='market' AND created_at <= NOW()-INTERVAL '5 minutes'
+                    AND status IN ('pending','processing','sent','syncing','unknown','reconciling',
+                                   'submitted','partial','partially_filled')) AS delayed_orders,
                SUM(CASE
                        WHEN status IN ('failed', 'error', 'rejected')
                         AND updated_at >= NOW() - (%s * INTERVAL '1 second')
@@ -465,6 +519,7 @@ def _load_pending_orders(snapshots, placeholders, ids):
         ):
             snapshots[strategy_id].update({
                 "pending_orders": int(row.get("pending_orders") or 0),
+                "delayed_orders": int(row.get("delayed_orders") or 0),
                 "failed_orders": int(row.get("failed_orders") or 0),
                 "historical_failed_orders": int(row.get("historical_failed_orders") or 0),
                 "last_failed_order_at": row.get("last_failed_order_at"),

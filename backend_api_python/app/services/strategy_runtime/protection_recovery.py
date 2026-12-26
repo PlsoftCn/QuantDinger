@@ -162,6 +162,11 @@ class ProtectionContinuity:
             if 0 < source < self.run_id and order.get("client_order_id"):
                 self.pending[source].append(order["client_order_id"])
 
+    def unresolved_count(self, managed_risk):
+        if managed_risk and not (managed_risk.cfg.get("stop") or managed_risk.cfg.get("take")):
+            return 0
+        return len(self.unresolved)
+
     def reconcile(self, session):
         for source, refs in self.pending.items():
             service = OrderIntentService(strategy_id=self.strategy_id, strategy_run_id=source)
@@ -191,11 +196,20 @@ class ProtectionContinuity:
             )
             for key, state in protection.get("states", {}).items()
         }
+        strategy_state = snapshot.get("strategyState") or {}
+        # The second purchase or level often has the same protection as
+        # the first. Persist its reference even if no risk limit changed.
+        robot_progress = tuple(strategy_state.get(key) for key in (
+            "dca_cycle_no", "dca_pending_ref", "dca_exit_ref", "dca_order_count",
+            "cycle_no", "level_refs", "level_statuses", "final_sweep_ref", "exit_ref",
+            "halted_after_stop", "equity_exit_pending",
+        ))
         critical = (self.ledger, self.unresolved, protection.get("specs"), limits, protection.get("exitPending"),
-                    protection.get("exitOrders"), protection.get("exitTargets"), protection.get("exitReasons"))
+                    protection.get("exitOrders"), protection.get("exitTargets"), protection.get("exitReasons"),
+                    robot_progress)
         # A restart must not loosen a ratcheted stop or forget a partial exit.
         immediate = critical != self.last_critical
         if store.save(snapshot, min_interval_seconds=0 if immediate else interval):
-            self.last_critical = critical
+            self.last_critical = deepcopy(critical)
             return True
         return False

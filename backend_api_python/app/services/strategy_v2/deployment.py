@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from app.services.script_source import get_script_source_service
+from app.services.script_source import AI_INVESTMENT_TEMPLATE, get_script_source_service
+from app.services.strategy_v2.entry_review import filter_enabled
 from app.services.live_trading.capabilities import (
     supported_crypto_exchange_ids,
     supports_equity_product,
@@ -25,18 +27,26 @@ from .contract import PLATFORM_MAX_LEVERAGE, StrategyV2ContractError, inspect_st
 
 
 class StrategyV2DeploymentService:
-    def save(self, *, user_id: int, payload: dict[str, Any], strategy_id: int | None = None) -> int:
+    def save(self, *, user_id: int, payload: dict[str, Any], strategy_id: int | None = None,
+             managed: bool = False) -> int:
         requested_execution_mode = str(payload.get("executionMode") or "signal").strip().lower()
         if requested_execution_mode == "live" and not is_live_trading_enabled():
             raise StrategyV2ContractError("strategyV2.liveTradingDisabled")
         source_id = int(payload.get("sourceId") or 0)
         source_service = get_script_source_service()
-        source = source_service.get_source(source_id, user_id=user_id) if source_id else None
+        if not source_id:
+            raise StrategyV2ContractError("strategyV2.sourceNotFound")
+        if managed:
+            source = source_service.get_source(source_id, user_id=user_id, managed=True)
+        else:
+            source = source_service.get_source(source_id, user_id=user_id)
         if not source:
             raise StrategyV2ContractError("strategyV2.sourceNotFound")
         source_version = source_service.get_latest_version(source_id, user_id=user_id)
         if not source_version:
             raise StrategyV2ContractError("strategyV2.sourceVersionRequired")
+        if (source_version.get("template_key") == AI_INVESTMENT_TEMPLATE) != managed:
+            raise StrategyV2ContractError("strategyV2.sourceNotFound")
         source_version_id = int(source_version.get("id") or 0)
         source = {
             **source,
@@ -132,7 +142,15 @@ class StrategyV2DeploymentService:
                 if manifest.markets == ("Futures",):
                     quote_currency = account_config.get("currency", "USD")
             except (ValueError, RuntimeError, ConnectionError) as exc:
+                if not str(exc).startswith("brokerAccounts."):
+                    stage = "instruments" if client is not None else "membership"
+                    logging.getLogger(__name__).warning(
+                        "Forthright deployment preflight failed: stage=%s error=%s",
+                        stage, type(exc).__name__,
+                    )
                 key = str(exc) if str(exc).startswith("brokerAccounts.") else "brokerAccounts.snapshotConnectionFailed"
+                if str(exc) == "Forthright API error 429":
+                    key = "brokerAccounts.forthright.serviceUnavailable"
                 raise StrategyV2ContractError(key) from exc
             finally:
                 if client is not None:
@@ -341,7 +359,7 @@ class StrategyV2DeploymentService:
             "position_side": position_side,
             "instrument_products": instrument_products,
             "quote_currency": quote_currency,
-            "ai_decision_filter": bool(payload.get("aiDecisionFilter")),
+            "ai_decision_filter": filter_enabled(payload.get("aiDecisionFilter")),
         })
         market_category = manifest.markets[0] if len(manifest.markets) == 1 else "Mixed"
         exchange_config = {"credential_id": credential_id, "exchange_id": exchange_id} if credential_id else {}
@@ -363,6 +381,17 @@ class StrategyV2DeploymentService:
                 source_version_id,
             )
             if strategy_id:
+                from app.services.strategy_runtime.bindings import account_in_use
+
+                cur.execute("SELECT exchange_config, execution_mode FROM qd_strategies_trading "
+                            "WHERE id = %s AND user_id = %s FOR UPDATE", (int(strategy_id), int(user_id)))
+                previous = cur.fetchone() or {}
+                config = previous.get("exchange_config") or {}
+                old_id = int(config.get("credential_id") or config.get("credentials_id") or 0)
+                if (previous.get("execution_mode") == "live" and
+                        (execution_mode != "live" or old_id != credential_id) and
+                        account_in_use(cur, user_id, old_id, strategy_id=int(strategy_id))):
+                    raise StrategyV2ContractError("runTools.accountInUse")
                 cur.execute(
                     """
                     UPDATE qd_strategies_trading
