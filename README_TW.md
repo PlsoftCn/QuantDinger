@@ -1,4 +1,4 @@
-<!-- README source: sha256:01ea9f9ed634c43eb560b91544c99355da2a0483092a2d08bf1dac17109b8901 -->
+<!-- README source: sha256:3d6e0fb7d8eb3fd652b33c50ed3816ade95f3503b4ac8836be0e4f86f7429180 -->
 
 <div align="center">
   <a id="top"></a>
@@ -27,12 +27,7 @@
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
     <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
-    <a href="https://doi.org/10.5281/zenodo.25245206">
-      <picture>
-        <source srcset="docs/badges/zenodo.25245206.svg">
-        <img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25245206.svg" alt="DOI: 10.5281/zenodo.25245206">
-      </picture>
-    </a>
+    <a href="https://doi.org/10.2139/ssrn.7829718"><img src="docs/badges/ssrn.7829718.svg" alt="SSRN DOI: 10.2139/ssrn.7829718"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">PC 桌面版原始碼</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">手機版原始碼</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex 外掛原始碼</a></p>
   <a id="watch-quantdinger-in-action"></a>
@@ -131,6 +126,8 @@
 2. **[下載啟動包 ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
 3. 完整解壓縮後，按兩下對應系統的啟動檔。<br>
    Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
+> **已使用過啟動包？** 請將最新 ZIP 解壓縮至新資料夾，暫停實盤策略並核對掛單，再從新資料夾執行 Update，補齊行情推送與投研服務。
 
 不確定該選擇 Windows、Linux/macOS、云服務器、SaaS 還是移動端？先閱讀
 [安裝與部署總覽](docs/getting-started/INSTALLATION_CN.md)。每條路徑都包含安裝、驗證、升級、
@@ -275,13 +272,13 @@ QuantDinger 提供基于文件的[社區代碼庫](library/)，用戶不需要�
 
 ## 研究與論文
 
-**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.2139/ssrn.7829718)**
 
-Henry Xu · Felix Xu · OPEN BYTE INC · 預印本 · Zenodo · 2026-12-15
+Henry Xu · Felix Xu · OPEN BYTE INC · 預印本 · SSRN · 2026-12-28
 
 我們核對了三個市場的 224 份 QuantDinger 報告，其中 146 份判斷對了漲跌方向（65.18%）。事後以整體多數方向為基準，命中率為 59.38%，按各市場的多數方向計算則為 70.54%。
 
-[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [下載重算腳本 (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
+[DOI 10.2139/ssrn.7829718](https://doi.org/10.2139/ssrn.7829718) · [下載重算腳本 (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 

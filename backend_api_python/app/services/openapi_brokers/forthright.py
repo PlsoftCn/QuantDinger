@@ -20,6 +20,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -45,6 +46,19 @@ def protective_dispatch():
         yield
     finally:
         _protective_dispatch.reset(token)
+
+
+def _retry_seconds(value):
+    raw = str(value).strip()
+    if re.fullmatch(r"[0-9]{1,9}", raw):
+        return int(raw)
+    try:
+        when = parsedate_to_datetime(raw)
+        if when.tzinfo is not None:
+            return max(0, math.ceil((when - datetime.now(timezone.utc)).total_seconds()))
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return None
 
 
 class _RequestPacer:
@@ -243,10 +257,10 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
                     raise
                 delay = 1.1 * (2 ** attempt)
                 if exc.retry_after is not None:
-                    seconds = str(exc.retry_after).strip()
-                    if not re.fullmatch(r"\d{1,3}", seconds):
+                    seconds = _retry_seconds(exc.retry_after)
+                    if seconds is None:
                         raise
-                    delay = max(delay, int(seconds))
+                    delay = max(delay, seconds)
                 with _request_pacers_lock:
                     pacer = _request_pacers[self.base_url, self.config.app_id]
                 pacer.throttle_reads(min(120, delay))
@@ -845,17 +859,19 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
         if self.is_futures:
             return self._pages("history_order", limit=100, **self._dates())
         rows, cursor = [], ""
+        dates = self._dates()
         for _ in range(100):
-            data = self._query("history_order", page_size=100, **self._dates(),
+            data = self._query("history_order", page_size=100, **dates,
                                **({"order_id": cursor} if cursor else {}))
             batch = self._rows([] if data is None else data)
+            # The cursor is an exclusive lower bound, even when the gateway reverses each page.
+            ids = [str(row.get("order_id") or "") for row in batch]
+            if any(order_id <= cursor for order_id in ids):
+                break
             rows.extend(batch)
             if len(batch) < 100:
                 return rows
-            next_cursor = str(batch[-1].get("order_id") or "")
-            if not next_cursor or next_cursor == cursor:
-                break
-            cursor = next_cursor
+            cursor = max(ids)
         raise BrokerApiError("brokerAccounts.forthright.invalidSnapshot")
 
     def _order_snapshots(self, *, include_history=True):

@@ -7,6 +7,7 @@ import hashlib
 import re
 from typing import Any
 
+from app.utils.flags import parse_flag
 from app.utils.numeric_precision import clean_generated_number
 
 
@@ -45,7 +46,7 @@ def _equity_risk_constants(config: dict[str, Any]) -> str:
     stop_loss = _clean_number(
         max(0.0, float(config.get("equity_stop_loss_pct") or 0.0))
     )
-    trailing_enabled = bool(config.get("equity_trailing_enabled"))
+    trailing_enabled = parse_flag(config.get("equity_trailing_enabled"))
     trailing_activation = _clean_number(max(
         0.0,
         float(config.get("equity_trailing_activation_pct") or 0.0),
@@ -112,7 +113,7 @@ def _build_grid_v2_source(
     side = str(config.get("side") or "long").strip().lower()
     if side not in {"long", "short", "neutral"}:
         side = "long"
-    dynamic_anchor = bool(config.get("dynamic_anchor"))
+    dynamic_anchor = parse_flag(config.get("dynamic_anchor"))
     start = float(config.get("start_price") or 0.0)
     end = float(config.get("end_price") or 0.0)
     count = max(2, int(config.get("grid_count") or 2))
@@ -475,7 +476,7 @@ def _build_neutral_grid_v2_source(
     timeframe: str,
 ) -> str:
     levels = list(preview.get("levels") or [])
-    dynamic_anchor = bool(config.get("dynamic_anchor"))
+    dynamic_anchor = parse_flag(config.get("dynamic_anchor"))
     reference_price = (
         float(config.get("start_price") or 0.0)
         + float(config.get("end_price") or 0.0)
@@ -734,14 +735,14 @@ def _build_dca_v2_source(
         total_budget_pct,
         max(0.0, float(config.get("dca_order_pct") or 0.0)),
     ))
-    dynamic_anchor = bool(config.get("dynamic_anchor"))
+    dynamic_anchor = parse_flag(config.get("dynamic_anchor"))
     reference_price = _clean_number(config.get("entry_price") or 0.0)
-    price_filter_enabled = bool(config.get("dca_price_filter_enabled"))
+    price_filter_enabled = parse_flag(config.get("dca_price_filter_enabled"))
     max_adverse_price_pct = _clean_number(max(
         0.0,
         float(config.get("dca_max_adverse_price_pct") or 0.0),
     ))
-    trailing_enabled = bool(config.get("trailing_take_profit_enabled"))
+    trailing_enabled = parse_flag(config.get("trailing_take_profit_enabled"))
     trailing_activation = _clean_number(config.get("trailing_activation_pct") or 0.0)
     trailing_callback = _clean_number(config.get("trailing_callback_pct") or 0.0)
     take_profit = _clean_number(
@@ -996,7 +997,7 @@ def build_robot_v2_source(
     levels = list(preview.get("levels") or [])
     prices = [float((item or {}).get("price") or 0.0) for item in levels]
     amounts = [float((item or {}).get("amount_quote") or 0.0) for item in levels]
-    dynamic_anchor = bool(config.get("dynamic_anchor"))
+    dynamic_anchor = parse_flag(config.get("dynamic_anchor"))
     if kind == "grid":
         reference_price = (
             float(config.get("start_price") or 0.0)
@@ -1020,12 +1021,17 @@ def build_robot_v2_source(
         if actionable:
             price_levels = [item[0] for item in actionable]
             amounts = [item[1] for item in actionable]
-    total_amount = sum(max(0.0, amount) for amount in amounts)
-    amount_weights = _clean_weights(
-        [max(0.0, amount) / total_amount for amount in amounts]
-        if total_amount > 0
-        else [0.0 for _ in amounts]
-    )
+    fixed = kind == "layered_martingale" and "first_order_amount" in config
+    if fixed:
+        allocation = f"ORDER_AMOUNTS = {amounts!r}\nPLANNED_CAPITAL = {config['planned_capital']!r}\n"
+    else:
+        total_amount = sum(max(0.0, amount) for amount in amounts)
+        amount_weights = _clean_weights(
+            [max(0.0, amount) / total_amount for amount in amounts]
+            if total_amount > 0
+            else [0.0 for _ in amounts]
+        )
+        allocation = f"AMOUNT_WEIGHTS = {amount_weights!r}\n"
     trailing_enabled = kind in {"dca", "martingale", "layered_martingale"} and bool(
         config.get("trailing_take_profit_enabled")
     )
@@ -1039,14 +1045,14 @@ def build_robot_v2_source(
     level_capital_fraction = _clean_number(
         max(0.0, 1.0 - initial_position_pct) if kind == "grid" else 1.0
     )
-    restart_after_stop = bool(config.get("restart_after_stop"))
+    restart_after_stop = parse_flag(config.get("restart_after_stop"))
     leverage_line = "    context.allow_leverage(max_leverage=100)\n" if market_type == "swap" else ""
     constants = (
         f"INSTRUMENT = {instrument!r}\n"
         f"TIMEFRAME = {timeframe!r}\n"
         f"PRICE_LEVELS = {price_levels!r}\n"
         f"DYNAMIC_ANCHOR = {dynamic_anchor!r}\n"
-        f"AMOUNT_WEIGHTS = {amount_weights!r}\n"
+        f"{allocation}"
         f"DIRECTION = {direction!r}\n"
         f"POSITION_SIDE = {side if market_type == 'swap' else ''!r}\n"
         f"TAKE_PROFIT = {take_profit!r}\n"
@@ -1202,7 +1208,19 @@ def handle_data(context, data):
         order_target_value(INSTRUMENT, DIRECTION * g.target_value, reason="grid_level")
 '''
     else:
-        handler = '''
+        budget_expr = "float(context.portfolio.starting_cash)"
+        target_expr = "budget * float(AMOUNT_WEIGHTS[index] or 0.0)"
+        if fixed:
+            budget_expr = "min(float(context.portfolio.starting_cash), PLANNED_CAPITAL)"
+            target_expr = "ORDER_AMOUNTS[index]"
+        # Convert exchange fills back to margin before the missing-fill fallback.
+        # Fees already use quote currency, so only the estimated fee rate scales.
+        margin_plan = fixed and market_type == "swap"
+        reconcile_arg = "context" if margin_plan else ""
+        leverage_expr = 'max(1.0, float(context.params.get("_execution_leverage", 1.0)))'
+        fill_divisor = f" / {leverage_expr}" if margin_plan else ""
+        fee_multiplier = f" * {leverage_expr}" if margin_plan else ""
+        handler = f'''
 
 def _new_cycle():
     g.next_level = 0
@@ -1223,10 +1241,10 @@ def _new_cycle():
 
 
 def _status_name(value):
-    return str((value or {}).get("status") or "unknown").strip().lower()
+    return str((value or {{}}).get("status") or "unknown").strip().lower()
 
 
-def _reconcile_orders():
+def _reconcile_orders({reconcile_arg}):
     processed = []
     for index in range(len(PRICE_LEVELS)):
         reference = str(g.level_refs[index] or "")
@@ -1244,11 +1262,11 @@ def _reconcile_orders():
             float(g.level_planned[item] or 0.0)
             for item in indexes
         )
-        notional = float(status.get("filled_notional") or 0.0)
+        filled_amount = float(status.get("filled_notional") or 0.0){fill_divisor}
         terminal = name in ("filled", "rejected", "failed", "cancelled", "canceled", "expired")
-        if terminal and notional <= 0 and (name == "filled" or float(status.get("filled_quantity") or 0.0) > 0):
-            notional = planned_total
-        filled_spend = notional + float(status.get("fee") or 0.0)
+        if terminal and filled_amount <= 0 and (name == "filled" or float(status.get("filled_quantity") or 0.0) > 0):
+            filled_amount = planned_total
+        filled_spend = filled_amount + float(status.get("fee") or 0.0)
         if filled_spend > 0 and planned_total > 0:
             for item in indexes:
                 share = float(g.level_planned[item] or 0.0) / planned_total
@@ -1268,7 +1286,7 @@ def _reconcile_orders():
                 g.level_settled[item] = g.level_spend[item]
                 g.level_planned[item] = 0.0
                 g.level_attempts[item] += 1
-                if planned_total > 0 and notional >= planned_total - 1e-10:
+                if planned_total > 0 and filled_amount >= planned_total - 1e-10:
                     g.level_statuses[item] = "filled"
         else:
             for item in indexes:
@@ -1291,13 +1309,13 @@ def _fee_rate(context):
             )
             or 0.0
         ),
-    )
+    ){fee_multiplier}
 
 
 def _submit_levels(context, indexes):
     if not indexes or "pending" in g.level_statuses:
         return
-    budget = float(context.portfolio.starting_cash)
+    budget = {budget_expr}
     available = max(0.0, budget - sum(g.level_spend)) / (1.0 + _fee_rate(context))
     batch = []
     quote_total = 0.0
@@ -1305,7 +1323,7 @@ def _submit_levels(context, indexes):
         # The final level absorbs the remaining cycle budget, including fees.
         quote = available - quote_total
         if index < len(PRICE_LEVELS) - 1:
-            target = budget * float(AMOUNT_WEIGHTS[index] or 0.0)
+            target = {target_expr}
             quote = min(quote, target - g.level_spend[index])
         if quote <= 0:
             continue
@@ -1344,7 +1362,7 @@ def _submit_final_sweep(context):
     if not PRICE_LEVELS or any(value != "filled" for value in g.level_statuses):
         return
     spent = sum(float(value or 0.0) for value in g.level_spend)
-    remaining = max(0.0, float(context.portfolio.starting_cash) - spent)
+    remaining = max(0.0, {budget_expr} - spent)
     if remaining < FINAL_SWEEP_MIN_QUOTE:
         g.final_sweep_done = True
         return
@@ -1436,7 +1454,7 @@ def _prepare_cycle(context, price):
             return False
     if g.recovery_required or g.halted_after_stop:
         return False
-    _reconcile_orders()
+    _reconcile_orders({reconcile_arg})
     _reconcile_final_sweep()
     if abs(amount) > 1e-12 and average > 0 and g.anchor_price <= 0:
         g.anchor_price = average
@@ -1476,7 +1494,7 @@ def _due_levels_at_price(price):
 
 def on_price_tick(context, prices):
     symbol = get_position(INSTRUMENT, position_side=POSITION_SIDE).symbol
-    price = float((prices or {}).get(symbol) or 0.0)
+    price = float((prices or {{}}).get(symbol) or 0.0)
     if price <= 0 or not PRICE_LEVELS:
         return
     g.price_tick_seen = True

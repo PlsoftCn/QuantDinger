@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import pandas as pd
 
+from app.utils.flags import parse_flag
 from app.data_sources import DataSourceFactory
 from app.data_sources.base import usable_ticker_price
 from app.data_sources.errors import (
@@ -75,6 +76,7 @@ from app.services.strategy_v2 import (
     StrategyV2BacktestService,
     inspect_strategy_v2,
 )
+from app.services.strategy_v2.contract import StrategyV2ContractError
 from app.services.strategy_v2.live_execution import LiveOrderRequest, StrategyV2OrderGateway
 from app.services.strategy_v2.entry_review import requires_entry_review
 from app.services.strategy_v2.instruments import instrument_key_from_metadata, parse_instrument
@@ -337,6 +339,7 @@ class TradingExecutor:
         self.order_gateway = StrategyV2OrderGateway()
         self._last_start_failure = ""
         self._last_exit_reason: dict[int, str] = {}
+        self._last_started_handles: dict[int, Any] = {}
         self.runtime_guard = None
         self.external_bar_triggers = (
             _env_enabled("STRATEGY_EXTERNAL_BAR_TRIGGERS_ENABLED", default=False)
@@ -369,6 +372,7 @@ class TradingExecutor:
                 self._last_start_failure = "strategyRuntime.leaseLost"
                 return False
             stop_event = threading.Event()
+            self._last_exit_reason.pop(strategy_id, None)
             self._runtime_handoff_ids.discard(strategy_id)
             self._bar_event_pending[strategy_id] = threading.Event()
             runtime = self._run_strategy_loop(strategy_id, stop_event, cooperative=True)
@@ -378,11 +382,13 @@ class TradingExecutor:
                 stop_event=stop_event,
             )
             self.running_strategies[strategy_id] = handle
+            self._last_started_handles[strategy_id] = handle
             self._runtime_stop_events[strategy_id] = stop_event
             try:
                 handle.start()
             except Exception as exc:
                 self.running_strategies.pop(strategy_id, None)
+                self._last_started_handles.pop(strategy_id, None)
                 self._runtime_stop_events.pop(strategy_id, None)
                 self._runtime_fencing_tokens.pop(strategy_id, None)
                 self._bar_event_pending.pop(strategy_id, None)
@@ -1309,6 +1315,7 @@ class TradingExecutor:
             strategy_name = str(strategy.get("strategy_name") or f"strategy_{strategy_id}")
             notification_config = _json_object(strategy.get("notification_config"))
             leverage = max(1.0, float(trading_config.get("leverage") or strategy.get("leverage") or 1))
+            runtime_params["_execution_leverage"] = leverage
             from app.services.strategy_live_guard import resolve_strategy_direction_mode
 
             direction_mode = resolve_strategy_direction_mode(strategy)
@@ -1456,7 +1463,7 @@ class TradingExecutor:
                     current_prices=active_prices,
                     strategy_run_id=run_id,
                 )
-                missing = continuity.prepare(session, positions)
+                missing = continuity.prepare(session, positions, managed_risk=managed_risk)
                 if managed_risk and missing:
                     missing = managed_risk.recover(session, positions, missing)
                 if missing:
@@ -1835,6 +1842,7 @@ class TradingExecutor:
                             investment.peak = managed_risk.peak
                         ai_targets, active_prices = yield from investment.poll_tick(
                             tick, lane, candidates, scan_quotes, equity_quotes, execution_mode, frames, user_id,
+                            latest_tick=lambda: latest_risk,
                         )
                     if ai_targets and lane.invalidated:
                         for target in ai_targets:
@@ -2296,24 +2304,9 @@ class TradingExecutor:
                 append_strategy_log(strategy_id, "warning", exit_reason)
                 self._mark_stopped(strategy_id, expected_epoch=int(strategy.get("desired_runtime_epoch") or 1))
         except Exception as exc:
-            exit_reason = str(exc)
-            self._last_exit_reason[strategy_id] = exit_reason
-            cooldown_exit = bool(exchange_cooldown_seconds(exc))
-            if cooldown_exit:
-                self._defer_exchange_start(strategy_id, exc, strategy)
-                logger.warning("Strategy %s waiting for exchange cooldown", strategy_id)
-            else:
-                logger.exception("Strategy %s stopped after runtime failure", strategy_id)
-            level = "warning" if cooldown_exit else "error"
-            if isinstance(exc, MarketDataUnavailableError):
-                append_strategy_log(strategy_id, level, format_market_data_log(exc.failure))
-            else:
-                append_strategy_log(strategy_id, level, exit_reason)
-            if not cooldown_exit and (not self.runtime_guard or self.runtime_guard(strategy_id)):
-                self._mark_stopped(
-                    strategy_id,
-                    expected_epoch=int(strategy.get("desired_runtime_epoch") or 1) if strategy else None,
-                )
+            cooldown_exit, exit_reason = self._handle_strategy_loop_exception(
+                strategy_id, strategy, session, exc
+            )
         finally:
             if investment is not None:
                 self._investment_wakeups.unregister(investment)
@@ -2321,6 +2314,48 @@ class TradingExecutor:
                 strategy_id, strategy, run_id, stop_event, session, state_store, market_price_feed,
                 bar_subscriptions, event_subscription_repository, cooldown_exit, exit_reason,
             )
+
+    def _handle_strategy_loop_exception(
+        self,
+        strategy_id: int,
+        strategy: dict[str, Any] | None,
+        session: Any,
+        exc: Exception,
+    ) -> tuple[bool, str]:
+        exit_reason = str(exc)
+        self._last_exit_reason[strategy_id] = exit_reason
+        cooldown_exit = bool(exchange_cooldown_seconds(exc))
+        transient_compile_timeout = (
+            session is None
+            and isinstance(exc, StrategyV2ContractError)
+            and "timed out" in exit_reason.lower()
+        )
+        if cooldown_exit:
+            self._defer_exchange_start(strategy_id, exc, strategy)
+            logger.warning("Strategy %s waiting for exchange cooldown", strategy_id)
+        elif transient_compile_timeout:
+            logger.warning(
+                "Strategy %s startup compile timed out; keeping desired status running for retry: %s",
+                strategy_id,
+                exit_reason,
+            )
+        else:
+            logger.exception("Strategy %s stopped after runtime failure", strategy_id)
+        level = "warning" if (cooldown_exit or transient_compile_timeout) else "error"
+        if isinstance(exc, MarketDataUnavailableError):
+            append_strategy_log(strategy_id, level, format_market_data_log(exc.failure))
+        else:
+            append_strategy_log(strategy_id, level, exit_reason)
+        if (
+            not cooldown_exit
+            and not transient_compile_timeout
+            and (not self.runtime_guard or self.runtime_guard(strategy_id))
+        ):
+            self._mark_stopped(
+                strategy_id,
+                expected_epoch=int(strategy.get("desired_runtime_epoch") or 1) if strategy else None,
+            )
+        return (cooldown_exit or transient_compile_timeout), exit_reason
 
     def _execute_strategy_v2_intent(
         self,
@@ -3058,7 +3093,7 @@ class TradingExecutor:
                 1,
                 int(namespace.get("MAX_OPEN_ENTRY_ORDERS") or count),
             ),
-            "dynamicAnchor": bool(namespace.get("DYNAMIC_ANCHOR")),
+            "dynamicAnchor": parse_flag(namespace.get("DYNAMIC_ANCHOR")),
         })
         if cell_budget_pcts:
             existing["cellBudgetPcts"] = cell_budget_pcts
@@ -3097,7 +3132,7 @@ class TradingExecutor:
             if isinstance(runtime_config.get("bot_params"), dict)
             else {}
         )
-        if not bool(grid_params.get("dynamicAnchor")):
+        if not parse_flag(grid_params.get("dynamicAnchor")):
             return runtime_config
         lower_ratio = float(grid_params.get("lowerPrice") or 0.0)
         upper_ratio = float(grid_params.get("upperPrice") or 0.0)
@@ -3201,7 +3236,7 @@ class TradingExecutor:
         bot_type = str(config.get("bot_type") or "").strip().lower()
         if bot_type in {"grid", "dca"}:
             return None
-        if exit_owner != "engine" or config.get("enable_server_side_stop_loss") is False:
+        if exit_owner != "engine" or not parse_flag(config.get("enable_server_side_stop_loss"), default=True):
             return None
         stop_ratio = self._risk_ratio(config, risk, "stopLossPct", "stop_loss_pct")
         price = float(current_price or 0.0)
@@ -3240,14 +3275,14 @@ class TradingExecutor:
         config, risk, exit_owner = self._code_risk_settings(trading_config)
         if str(config.get("bot_type") or "").strip().lower() in {"grid", "dca"}:
             return None
-        if exit_owner != "engine" or config.get("enable_server_side_take_profit") is False:
+        if exit_owner != "engine" or not parse_flag(config.get("enable_server_side_take_profit"), default=True):
             return None
         price = float(current_price or 0.0)
         if price <= 0:
             return None
         take_ratio = self._risk_ratio(config, risk, "takeProfitPct", "take_profit_pct")
         trailing_data = risk.get("trailing") if isinstance(risk.get("trailing"), dict) else {}
-        trailing_enabled = bool(trailing_data.get("enabled", config.get("trailing_stop_enabled", False)))
+        trailing_enabled = parse_flag(trailing_data.get("enabled", config.get("trailing_stop_enabled")))
         trailing_ratio = (
             min(1.0, max(0.0, float(trailing_data.get("pct") or 0.0)))
             if "pct" in trailing_data

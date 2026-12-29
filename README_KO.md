@@ -1,4 +1,4 @@
-<!-- README source: sha256:01ea9f9ed634c43eb560b91544c99355da2a0483092a2d08bf1dac17109b8901 -->
+<!-- README source: sha256:3d6e0fb7d8eb3fd652b33c50ed3816ade95f3503b4ac8836be0e4f86f7429180 -->
 
 <div align="center">
   <a id="top"></a>
@@ -27,12 +27,7 @@
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
     <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
-    <a href="https://doi.org/10.5281/zenodo.25245206">
-      <picture>
-        <source srcset="docs/badges/zenodo.25245206.svg">
-        <img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25245206.svg" alt="DOI: 10.5281/zenodo.25245206">
-      </picture>
-    </a>
+    <a href="https://doi.org/10.2139/ssrn.7829718"><img src="docs/badges/ssrn.7829718.svg" alt="SSRN DOI: 10.2139/ssrn.7829718"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">데스크톱 프런트엔드 소스</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">모바일 프런트엔드 소스</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex 플러그인 소스</a></p>
   <a id="watch-quantdinger-in-action"></a>
@@ -132,6 +127,8 @@
 3. 전체 압축을 풀고 운영 체제에 맞는 파일을 두 번 클릭하세요.<br>
    Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
 
+> **기존 실행 프로그램 사용자라면** 최신 ZIP을 새 폴더에 압축 해제하세요. 실거래 전략을 일시 중지하고 미체결 주문을 확인한 다음 새 폴더에서 Update를 실행해 시세 스트리밍과 투자 리서치 서비스를 설치하세요.
+
 [설치 개요](docs/getting-started/INSTALLATION.md)에서 사용할 플랫폼을 선택하세요.
 
 ### 옵션 1: 사전 빌드 이미지
@@ -225,13 +222,13 @@ QuantDinger는 AI 리서치, 지표, Strategy API V2, 백테스트와 거래 운
 
 ## 연구 및 논문
 
-**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.2139/ssrn.7829718)**
 
-Henry Xu · Felix Xu · OPEN BYTE INC · 프리프린트 · Zenodo · 2026-12-15
+Henry Xu · Felix Xu · OPEN BYTE INC · 프리프린트 · SSRN · 2026-12-28
 
 세 시장의 QuantDinger 보고서 224건 중 146건(65.18%)이 등락 방향을 맞혔습니다. 실제 결과에서 더 자주 나타난 방향을 사후에 기준으로 삼으면 전체 시장 기준 적중률은 59.38%, 시장별 기준 적중률은 70.54%였습니다.
 
-[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [검산 스크립트 다운로드 (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
+[DOI 10.2139/ssrn.7829718](https://doi.org/10.2139/ssrn.7829718) · [검산 스크립트 다운로드 (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 

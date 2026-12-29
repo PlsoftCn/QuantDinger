@@ -1,4 +1,4 @@
-<!-- README source: sha256:01ea9f9ed634c43eb560b91544c99355da2a0483092a2d08bf1dac17109b8901 -->
+<!-- README source: sha256:3d6e0fb7d8eb3fd652b33c50ed3816ade95f3503b4ac8836be0e4f86f7429180 -->
 
 <div align="center">
   <a id="top"></a>
@@ -27,12 +27,7 @@
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
     <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
-    <a href="https://doi.org/10.5281/zenodo.25245206">
-      <picture>
-        <source srcset="docs/badges/zenodo.25245206.svg">
-        <img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25245206.svg" alt="DOI: 10.5281/zenodo.25245206">
-      </picture>
-    </a>
+    <a href="https://doi.org/10.2139/ssrn.7829718"><img src="docs/badges/ssrn.7829718.svg" alt="SSRN DOI: 10.2139/ssrn.7829718"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">مصدر واجهة سطح المكتب</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">مصدر واجهة الهاتف</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">مصدر إضافة Codex</a></p>
   <a id="watch-quantdinger-in-action"></a>
@@ -132,6 +127,8 @@
 3. فك ضغط الأرشيف بالكامل ثم انقر مرتين على الملف المناسب لنظامك.<br>
    Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
 
+> **هل تستخدم المشغّل بالفعل؟** فك ضغط أحدث ملف ZIP في مجلد جديد. أوقف استراتيجيات التداول الفعلي مؤقتًا وراجع الأوامر المفتوحة، ثم شغّل Update من المجلد الجديد لتثبيت خدمتي بث الأسعار والأبحاث.
+
 اختر المنصة من [نظرة عامة على التثبيت](docs/getting-started/INSTALLATION.md).
 
 ### الخيار 1: صور جاهزة
@@ -225,13 +222,13 @@ docker compose ps
 
 ## الأبحاث والمنشورات
 
-**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.2139/ssrn.7829718)**
 
-Henry Xu · Felix Xu · OPEN BYTE INC · مسودة بحثية · Zenodo · 2026-12-15
+Henry Xu · Felix Xu · OPEN BYTE INC · مسودة بحثية · SSRN · 2026-12-28
 
 في ثلاث أسواق، أصاب 146 تقريرًا من أصل 224 تقريرًا من QuantDinger في تحديد اتجاه السعر (65.18%). وعند اعتماد الاتجاه الأكثر شيوعًا بعد معرفة النتائج، بلغت نسبة الإصابة 59.38% للأسواق مجتمعة و70.54% عند تحديد الاتجاه لكل سوق على حدة.
 
-[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [تنزيل برنامج التحقق (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
+[DOI 10.2139/ssrn.7829718](https://doi.org/10.2139/ssrn.7829718) · [تنزيل برنامج التحقق (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 

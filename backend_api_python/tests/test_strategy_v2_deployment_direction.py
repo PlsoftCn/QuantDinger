@@ -110,6 +110,17 @@ def test_deployment_and_runtime_agree_on_entry_filter(monkeypatch, setting, enab
         assert not requires_entry_review(setting, "live", action)
 
 
+def test_disabled_leverage_ignores_stale_input_on_deployment(monkeypatch):
+    cursor = _Cursor()
+    monkeypatch.setattr(deployment, "get_script_source_service", lambda: _Sources())
+    monkeypatch.setattr(deployment, "get_db_connection", lambda: _Db(cursor))
+    payload = {**_payload("both"), "leverageEnabled": "false", "leverage": "stale"}
+    StrategyV2DeploymentService().save(user_id=7, payload=payload)
+    config = json.loads(cursor.params[-2])
+    assert config["leverage_enabled"] is False
+    assert config["leverage"] == 1
+
+
 def test_deployment_persists_strategy_equity_limits(monkeypatch):
     cursor = _Cursor()
     monkeypatch.setattr(deployment, "get_script_source_service", lambda: _Sources())
@@ -452,3 +463,17 @@ def handle_data(context, data):
 
     assert trading_config["symbol"] == "SPY"
     assert trading_config["market_type"] == "spot"
+
+
+def test_layered_amount_rejects_underfunded_deployment(monkeypatch):
+    class Sources(_Sources):
+        @staticmethod
+        def get_source(_source_id, user_id=None):
+            return {**_Sources.get_source(_source_id), "metadata": {"last_run_config": {
+                "executor_type": "layered_martingale",
+                "executor_config": {"first_order_amount": 10, "planned_capital": 302},
+            }}}
+
+    monkeypatch.setattr(deployment, "get_script_source_service", lambda: Sources())
+    with pytest.raises(StrategyV2ContractError, match="strategyV2.invalidInitialCapital"):
+        StrategyV2DeploymentService().save(user_id=7, payload=dict(_payload("both"), initialCapital=301))

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 from flask import g, jsonify, request
@@ -27,6 +26,7 @@ from app.services.strategy_ai_generation import (
     build_strategy_system_prompt,
     resolve_strategy_validation_intent,
     select_strategy_system_prompt,
+    strategy_authoring_request,
     validate_generated_strategy,
 )
 from app.services.strategy_ai_capabilities import (
@@ -38,7 +38,6 @@ from app.services.strategy_ai_capabilities import (
 from app.services.strategy_ai_behavior import validate_strategy_ai_behavior
 from app.services.strategy_ai_workspace import (
     begin_strategy_ai_turn,
-    classify_strategy_ai_intent,
     clear_strategy_ai_workspace,
     complete_strategy_candidate_turn,
     complete_strategy_discussion_turn,
@@ -46,7 +45,7 @@ from app.services.strategy_ai_workspace import (
     normalize_asset_type,
     set_strategy_ai_change_status,
 )
-from app.services.strategy import redact_strategy_row
+from app.services.strategy import StrategyDeleteBlocked, redact_strategy_row
 from app.services.strategy_start import dispatch_strategy_start
 from app.services.strategy_daily_pnl import load_strategy_daily_metrics
 from app.services.settings.capabilities import is_live_trading_enabled
@@ -166,6 +165,9 @@ def _attach_runtime_health(rows, *, user_id: int | None = None, client_timezone:
         if resolved_bot_type:
             row["resolved_bot_type"] = resolved_bot_type
     if user_id is not None:
+        from app.services.ai_investment_health import attach
+
+        attach(items, int(user_id))
         metrics = load_strategy_daily_metrics(
             items,
             user_id=int(user_id),
@@ -232,17 +234,35 @@ def update_strategy(strategy_id: int):
         return _error(public_strategy_error(exc))
 
 
+@strategy_blp.route("/strategies/<int:strategy_id>/delete-preview", methods=["GET"])
+@login_required
+def preview_strategy_deletion(strategy_id: int):
+    try:
+        state = get_strategy_service().deletion_preview(strategy_id, int(g.user_id))
+    except StrategyDeleteBlocked as exc:
+        return _error(public_strategy_error(exc), 409)
+    if state is None:
+        return _error("strategyV2.strategyNotFound", 404)
+    response = _ok(state)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @strategy_blp.route("/strategies/<int:strategy_id>", methods=["DELETE"])
 @login_required
 def delete_strategy(strategy_id: int):
-    from app.services.strategy import StrategyDeleteBlocked
-
     if not _strategy(strategy_id):
         return _error("strategyV2.strategyNotFound", 404)
     if get_trading_executor().is_running(strategy_id):
         return _error("strategyV2.stopBeforeDelete", 409)
+    payload = request.get_json(silent=True) if request.get_data() else {}
+    if not isinstance(payload, dict) or not isinstance(payload.get("keep_positions", False), bool):
+        return _error("strategyV2.deleteStateChanged")
     try:
-        if not get_strategy_service().delete_strategy(strategy_id, user_id=int(g.user_id)):
+        if not get_strategy_service().delete_strategy(
+            strategy_id, user_id=int(g.user_id), keep_positions=payload.get("keep_positions", False),
+            snapshot=payload.get("delete_snapshot"),
+        ):
             return _error("strategyV2.strategyNotFound", 404)
     except StrategyDeleteBlocked as exc:
         return _error(public_strategy_error(exc), 409)
@@ -274,6 +294,17 @@ def stop_strategy(strategy_id: int):
     if not row:
         return _error("strategyV2.strategyNotFound", 404)
     payload = dict(request.get_json(silent=True) or {})
+    if "delete_snapshot" in payload:
+        if payload.get("close_positions") is not True:
+            return _error("strategyV2.deleteStateChanged")
+        try:
+            command = get_strategy_service().queue_deletion_close(
+                strategy_id, int(g.user_id), payload["delete_snapshot"],
+            )
+        except StrategyDeleteBlocked as exc:
+            return _error(public_strategy_error(exc), 409)
+        return _ok({"id": strategy_id, "status": "stopping", "command_id": command.id,
+                    "success": True, "close_requested": True}, "strategyV2.stopAndCloseQueued"), 202
     close_positions = bool(
         payload.get("close_positions")
         or payload.get("closePositions")
@@ -309,7 +340,8 @@ def strategy_command_status(strategy_id: int, command_id: int):
     if result is None:
         return _error("strategyV2.commandNotFound", 404)
     status = str(result.get("status") or "")
-    if status == "stopped":
+    # A deletion close was submitted against a stopped run. Polling it must not stop a later run.
+    if status == "stopped" and not result.get("deletion_close"):
         get_strategy_service().update_strategy_status(strategy_id, "stopped", user_id=int(g.user_id))
     if not result.get("success"):
         message = "strategyV2.stopClosePartialFailure" if status == "stopped" else "strategyV2.stopFailed"
@@ -364,6 +396,16 @@ def generate_strategy():
         generation_mode = str(payload.get("generationMode") or "authoring").strip().lower()
         context = payload.get("context") if isinstance(payload.get("context"), dict) else {}
         existing_code = str(payload.get("existingCode") or "")
+        if not isinstance(context.get("strategy_spec"), dict):
+            request_text = strategy_authoring_request(prompt, context)
+            if request_text:
+                decision = resolve_authoring_intent(
+                    prompt=request_text,
+                    existing_code=existing_code,
+                    asset_kind="cta_strategy" if asset_type == "script" else "portfolio_strategy",
+                    llm=llm,
+                )
+                context = {**context, "strategy_spec": decision.get("strategy_spec") or {}}
         system_prompt, generation_intent = build_strategy_system_prompt(
             prompt=prompt,
             asset_type=asset_type,
@@ -616,10 +658,11 @@ def run_strategy_workspace_turn():
             asset_kind="portfolio_strategy" if asset_type == "portfolio_strategy" else "cta_strategy",
             existing_code=existing_code,
             recent_messages=(intent_workspace or {}).get("messages") or [],
-            fallback_classifier=classify_strategy_ai_intent,
             llm=llm,
         )
         intent = str(intent_decision["intent"])
+        if "strategy_spec" in intent_decision:
+            context = {**context, "strategy_spec": intent_decision["strategy_spec"]}
         logger.info(
             "strategy authoring intent=%s source=%s confidence=%.2f",
             intent,
@@ -736,8 +779,7 @@ def run_strategy_workspace_turn():
         deterministic_edit = apply_deterministic_strategy_edit(
             existing_code,
             prompt,
-            summary=(workspace or {}).get("summary") or {},
-            recent_messages=(workspace or {}).get("recent_messages") or [],
+            single_timeframe_edit=intent_decision.get("single_timeframe_edit"),
         )
         if deterministic_edit:
             candidate_code, edit_plan = deterministic_edit
